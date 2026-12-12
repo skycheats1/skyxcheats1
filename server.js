@@ -20,6 +20,8 @@ import rewardsRoutes from './routes/rewards.js';
 import supportRoutes from './routes/support.js';
 import gloryRoutes from './routes/gulaa_bot.js';
 import adminRoutes from './routes/sky_owner.js';
+import lmOwnerRoutes from './routes/lm_owner.js';
+import lmUserRoutes from './routes/lm_user.js';
 import employeeRoutes from './routes/employee.js';
 import keysRoutes from './routes/keys-lookup.js';
 import topupWebhook from './routes/telegram-topup.js';
@@ -63,6 +65,8 @@ app.use('/api/purchase', purchaseRoutes);
 app.use('/api/rewards', rewardsRoutes);
 app.use('/api/support', supportRoutes);
 app.use('/api/glory', gloryRoutes);
+app.use('/api/admin/lm', lmOwnerRoutes); // LicenseManager supplier (must come before /api/admin)
+app.use('/api/lm', lmUserRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/employee', employeeRoutes);
 app.use('/api/keys', keysRoutes);

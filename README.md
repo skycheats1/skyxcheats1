@@ -188,3 +188,18 @@ Keys are now added by hand in the admin panel (**Products → Add stock**). Each
 the count is mirrored in `productStatus/{sku}.stockCount`. A purchase takes the money and the oldest key in one Firestore transaction.
 When the last key is sold the duration shows **"This duration is out of stock"** in the store and the Telegram bot tells the admin to add stock.
 The old reseller/supplier variables (`RESELLER_API_KEY`, `RESELLER_MASTER_KEY`, `PI_KEY`, ...) are no longer used and can be deleted.
+
+
+## LicenseManager supplier (API products + key reset)
+
+| Env var | Purpose |
+|---|---|
+| `LM_API_TOKEN` | **Required.** 64-char reseller token from licensemanager.shop. Backend only; redacted from logs. |
+| `LM_BASE_URL` | Optional, default `https://licensemanager.shop/api/v1` |
+| `LM_RATE_PER_MIN` | Optional, default 24 (supplier limit is 30/min, 1000/day) |
+
+* Admin panel -> **LM API** tab: credit use, smart price settings (1 credit = N NRP, profit % for user / reseller / pro), one-click fetch of every product (grouped by type), import, re-price, orders needing a check.
+* Imported products are normal `customProducts` with `source: "licensemanager"`; keys are minted live (no local stock).
+* Purchase = live price -> hold -> buy -> refund or surcharge the difference -> price list updated (`src/lmPurchase.js`). Test: `node tests/lm_purchase.test.mjs`.
+* Customers reset keys at `/reset.php` -> `POST /api/lm/reset/key` (own keys only, daily cap, optional price).
+* Firestore collections added: `settings/lmPricing`, `lmStats`, `lmPending`, `lmResets`. They are only touched by the backend (Admin SDK); keep them closed in `firestore.rules`.
