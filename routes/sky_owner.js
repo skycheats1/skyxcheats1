@@ -351,7 +351,7 @@ router.get('/products', asyncHandler(async (req, res) => {
       ? (o?.maintenanceMessage || p.maintenanceMessage || 'This product is temporarily under maintenance.')
       : null;
     const stockCount = stockCounts[sku] || 0;
-    const outOfStock = !!p.outOfStock || stockCount <= 0;
+    const outOfStock = !!p.outOfStock || (p.source !== 'licensemanager' && stockCount <= 0);
     const outOfStockMessage = outOfStock ? (p.outOfStockMessage || 'This duration is out of stock.') : null;
     return {
       sku, pid: p.pid, row: p.row, name: p.name, duration: p.duration, image: p.image,

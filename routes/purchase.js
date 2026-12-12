@@ -11,6 +11,7 @@ import { stockRef, takeKeyInTx, StockError, notifySoldOut, notifyEmptyAttempt } 
 // src by SKY CHEATS. Copy right SKY CHEATS
 import { invalidateUserDoc } from '../src/userCache.js';
 import { leaderboardCache } from '../src/sharedCaches.js';
+import { sellLmKey, LmSaleError } from '../src/lmPurchase.js';
 
 const router = express.Router();
 router.use(userCors);
@@ -72,7 +73,7 @@ router.post('/checkout/start', asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, error: 'This product is ordered via WhatsApp, not instant checkout.' });
   }
   // Manual key stock: no keys left for this duration -> out of stock (and tell the admin in Telegram).
-  if (!(Number(liveStatus.stockCount) > 0)) {
+  if (product.source !== 'licensemanager' && !(Number(liveStatus.stockCount) > 0)) { // LicenseManager keys are minted live
     notifyEmptyAttempt(sku, product);
     return res.status(409).json({ success: false, code: 'OUT_OF_STOCK', error: 'This duration is out of stock. Please check back soon.' });
   }
@@ -259,7 +260,17 @@ async function runCheckoutJob(jobId, uid, email, sku, buyerName, buyerWa, androi
     // Either both happen or neither does, so there is nothing to refund and a key can never be sold twice.
     setJob(jobId, { percent: 55, label: 'Reserving your key...' });
     let sale;
-    try {
+    if (product.source === 'licensemanager') {
+      // LicenseManager product: live smart price -> hold -> buy -> refund / surcharge the difference (src/lmPurchase.js)
+      try {
+        const r = await sellLmKey({ userRef, uid, sku, product, role, androidId, requestId, onStep: (percent, label) => setJob(jobId, { percent, label }) });
+        realPrice = r.finalPrice; // what the user REALLY paid (may differ from the listed price)
+        sale = { key: r.key, remaining: Infinity, currentBalance: r.currentBalance, newBalance: r.newBalance };
+      } catch (e) {
+        try { invalidateUserDoc(uid, { history: false }); } catch (_) { /* cache only */ }
+        throw e;
+      }
+    } else try {
       sale = await db().runTransaction(async (tx) => {
         const [userSnap, stockSnap] = await Promise.all([tx.get(userRef), tx.get(stockRef(sku))]);
         const currentBalance = userSnap.exists ? Number(userSnap.data().balance || 0) : 0;
