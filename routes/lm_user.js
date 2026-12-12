@@ -18,13 +18,19 @@ router.use(rateLimit({ windowMs: 60_000, max: 12, name: 'lm-user' }));
 
 router.get('/reset/apis', asyncHandler(async (_req, res) => {
   const [apis, s] = await Promise.all([lmResetApis().catch(() => []), loadSettings()]);
-  res.json({ success: true, apis: apis.map((a) => ({ id: String(a.id), name: String(a.name || '') })), price: s.resetPriceNrp, perDay: s.resetPerUserDaily });
+  res.json({ success: true, apis: apis.map((a) => ({ id: String(a.id), name: String(a.name || ''), needsPassword: /br\s*-?mods?/i.test(String(a.name || '')) })), price: s.resetPriceNrp, perDay: s.resetPerUserDaily });
 }));
 
 router.post('/reset/key', asyncHandler(async (req, res) => {
   const apiId = String(req.body?.api_id || '').trim();
-  const key = String(req.body?.key || '').trim();
-  const password = typeof req.body?.password === 'string' ? req.body.password.slice(0, 200) : '';
+  let key = String(req.body?.key || '').trim();
+  let password = typeof req.body?.password === 'string' ? req.body.password.slice(0, 200) : '';
+  // BRMOD accepts "user:pass" or "👤user🔑pass" pasted into the first box: split it here too.
+  const isBr = (await lmResetApis().catch(() => [])).some((a) => String(a.id) === apiId && /br\s*-?mods?/i.test(String(a.name || '')));
+  if (isBr && !password) {
+    const m = key.match(/^\u{1F464}?\s*(.+?)\s*(?:\u{1F511}|:)\s*(.+)$/u);
+    if (m) { key = m[1].trim(); password = m[2].trim().slice(0, 200); }
+  }
   if (!/^[A-Za-z0-9_-]{1,20}$/.test(apiId)) return res.status(400).json({ success: false, error: 'Pick a reset API' });
   if (key.length < 3 || key.length > 300 || /[\u0000-\u001f]/.test(key)) return res.status(400).json({ success: false, error: 'Enter a valid key' });
 
