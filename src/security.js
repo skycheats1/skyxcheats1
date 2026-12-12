@@ -108,7 +108,7 @@ const SECRET_PATTERNS = [
 export function redact(value) {
   let s = typeof value === 'string' ? value : (value && (value.stack || value.message)) || String(value ?? '');
   for (const [re, rep] of SECRET_PATTERNS) s = s.replace(re, rep);
-  for (const k of ['TELEGRAM_TOPUP_AUTO_BOT', 'TELEGRAM_PUBLIC_BOT_TOKEN', 'TELEGRAM_BOT_TOKEN', 'IMGBB_API_KEY', 'ADMIN_SECRET', 'EMPLOYEE_SECRET', 'BREVO_API_KEY']) {
+  for (const k of ['TELEGRAM_TOPUP_AUTO_BOT', 'TELEGRAM_PUBLIC_BOT_TOKEN', 'TELEGRAM_BOT_TOKEN', 'IMGBB_API_KEY', 'ADMIN_SECRET', 'EMPLOYEE_SECRET', 'BREVO_API_KEY', 'LM_API_TOKEN']) {
     const v = process.env[k];
     if (v && v.length > 8) s = s.split(v).join('<redacted>');
   }

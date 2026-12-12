@@ -204,7 +204,7 @@ export async function getLiveCatalog(role = 'user') {
       };
     }
     // Manual key stock: every key-selling duration is out of stock when it has no keys left.
-    if (!STOCKLESS_TYPES.includes(p.type)) {
+    if (!STOCKLESS_TYPES.includes(p.type) && p.source !== 'licensemanager') { // LicenseManager keys are minted live, no local stock
       const n = Math.max(0, Math.floor(Number(o?.stockCount) || 0));
       if (n <= 0 && !p.outOfStock) {
         p = { ...p, outOfStock: true, outOfStockMessage: OUT_OF_STOCK_TEXT };
