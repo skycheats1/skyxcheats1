@@ -13,10 +13,10 @@
 // user's money stays held, the order goes to lmPending and the owner gets a Telegram alert. We never sell twice.
 import admin from 'firebase-admin';
 import { db } from './firebase.js';
-import { lmGenerate, LmError } from './lmClient.js';
-import { lmProducts } from './lmClient.js';
-import { loadSettings, tierPrices, roleOf } from './lmPricing.js';
-import { normalize, recordSale, addPending, LM_SOURCE } from './lmCatalog.js';
+import { LmError } from './lmClient.js';
+import { loadSettings, tierPrices, roleOf, rateFor } from './lmPricing.js';
+import { recordSale, addPending } from './lmCatalog.js';
+import { providerOf } from './providers.js';
 import { invalidateCustomProductCache } from './sky_storage_product.js';
 import { telegramNotify, telegramFormat } from './telegram.js';
 
@@ -53,20 +53,21 @@ const ownerAlert = (title, fields) => telegramNotify(telegramFormat(title, field
  */
 export async function sellLmKey({ userRef, uid, sku, product, role, androidId, requestId, onStep = () => {} }) {
   const lmId = String(product?.lm?.productId || '');
-  if (product?.source !== LM_SOURCE || !lmId) throw new LmSaleError('Unknown product');
+  const P = providerOf(product?.source);
+  if (!P || !lmId) throw new LmSaleError('Unknown product');
   if (product?.lm?.missing) throw new LmSaleError('This product is temporarily unavailable. Please try again later.');
   if (product.requiresAndroidId && !androidId) throw new LmSaleError('Android ID is required for this product');
 
   const settings = await loadSettings();
+  const rate = rateFor(settings, P.id);
   const listedPrice = Number(product.price); // already for this role
   const field = roleOf(role);
 
   onStep(30, 'Checking live price...');
   let live;
   try {
-    const list = await lmProducts({ maxAgeMs: 15_000 });
-    const raw = list.find((p) => String(p.id) === lmId);
-    live = raw ? normalize(raw) : null;
+    const list = await P.items({ maxAgeMs: 15_000 });
+    live = list.find((p) => String(p.id) === lmId) || null;
   } catch (e) {
     if (e instanceof LmError) throw new LmSaleError(e.message);
     throw e;
@@ -75,7 +76,7 @@ export async function sellLmKey({ userRef, uid, sku, product, role, androidId, r
 
   const pcts = product.pricing || settings.defaults;
   const quote = (credit) => {
-    const t = tierPrices(credit, settings.rate, pcts)[field];
+    const t = tierPrices(credit, rate, pcts)[field];
     return settings.allowSurcharge ? t : Math.min(t, listedPrice);
   };
   const holdPrice = quote(live.credit);
@@ -88,23 +89,25 @@ export async function sellLmKey({ userRef, uid, sku, product, role, androidId, r
   onStep(65, 'Generating your key...');
   let got;
   try {
-    got = await lmGenerate({ productId: lmId, androidId: product.requiresAndroidId ? androidId : null });
+    got = await P.generate({ productId: lmId, androidId: product.requiresAndroidId ? androidId : null, expectedCost: live.credit });
   } catch (e) {
     if (e instanceof LmError && e.charged === 'no') {
       await adjust(userRef, holdPrice, `Key purchase refund (supplier refused): ${product.name} (${requestId})`, 'clamp');
-      ownerAlert('Supplier refused order (user refunded)', { product: product.name, price: holdPrice, uid, status: 'failed', others: `${e.code} ${e.detail || ''} request_id ${requestId}` });
+      ownerAlert(`${P.label} refused order (user refunded)`, { product: product.name, price: holdPrice, uid, status: 'failed', others: `${e.code} ${e.detail || ''} request_id ${requestId}` });
       throw new LmSaleError(e.message);
     }
     // charged: 'maybe' -> keep the hold, hand it to a human.
-    await addPending(requestId, { uid, sku, product: product.name, held: holdPrice, lmProductId: lmId, reason: `${e?.code || 'ERROR'} ${e?.detail || e?.message || ''}`.slice(0, 300) })
+    await addPending(requestId, { provider: P.id, uid, sku, product: product.name, held: holdPrice, lmProductId: lmId, reason: `${e?.code || 'ERROR'} ${e?.detail || e?.message || ''}`.slice(0, 300) })
       .catch((er) => console.error('[lm] pending write failed:', er?.message));
-    ownerAlert('LM ORDER NEEDS CHECK (money held)', { product: product.name, price: holdPrice, uid, status: 'failed', others: `${e?.code} ${e?.detail || ''} request_id ${requestId} - check key_history on licensemanager.shop, then refund or deliver from the admin panel` });
+    ownerAlert(`${P.label.toUpperCase()} ORDER NEEDS CHECK (money held)`, { product: product.name, price: holdPrice, uid, status: 'failed', others: `${e?.code} ${e?.detail || ''} request_id ${requestId} - check the order history on the supplier site, then refund or deliver from the admin panel` });
     throw new LmSaleError('Your order is being verified. Your balance is held and support will deliver the key or refund you shortly.', { held: true });
   }
 
   // STEP 3 - true-up with the real supplier charge.
   onStep(85, 'Finalizing price...');
-  const realCredit = Number.isFinite(got.amountCharged) && got.amountCharged > 0 ? got.amountCharged : live.credit;
+  // use what the supplier REALLY charged, but ignore a missing / absurd number (10x off the quote) and fall back to the quote
+  const okCharged = Number.isFinite(got.amountCharged) && got.amountCharged > 0 && got.amountCharged >= live.credit / 10 && got.amountCharged <= live.credit * 10;
+  const realCredit = okCharged ? got.amountCharged : live.credit;
   const finalPrice = quote(realCredit);
   const diff = holdPrice - finalPrice; // >0 refund, <0 extra
   let current = held.after; let refund = 0; let extra = 0;
@@ -116,7 +119,7 @@ export async function sellLmKey({ userRef, uid, sku, product, role, androidId, r
 
   // STEP 4 - keep the store price list in step with the supplier (best effort).
   try {
-    const t = tierPrices(realCredit, settings.rate, pcts);
+    const t = tierPrices(realCredit, rate, pcts);
     const cur = Number(product.lm?.costCredit);
     if (cur !== realCredit || t.price !== product.price || t.priceReseller !== product.priceReseller || t.priceProReseller !== product.priceProReseller) {
       await db().collection('customProducts').doc(sku).update({
@@ -127,9 +130,9 @@ export async function sellLmKey({ userRef, uid, sku, product, role, androidId, r
     }
   } catch (e) { console.error('[lm] price list update failed:', e?.message || e); }
 
-  recordSale({ credits: realCredit, revenueNrp: paid, rate: settings.rate, refundNrp: refund, surchargeNrp: extra });
+  recordSale({ provider: P.id, credits: realCredit, revenueNrp: paid, rate, refundNrp: refund, surchargeNrp: extra });
   if (refund || extra) ownerAlert(refund ? 'Smart price: refunded difference' : 'Smart price: charged extra', {
-    product: product.name, price: paid, uid, status: 'success', others: `listed ${listedPrice}, held ${holdPrice}, real ${paid}, supplier cost ${realCredit} credit @ ${settings.rate} NRP/credit` });
+    product: product.name, price: paid, uid, status: 'success', others: `listed ${listedPrice}, held ${holdPrice}, real ${paid}, supplier cost ${realCredit} ${P.unit} @ ${rate} NRP/${P.unit}` });
 
   return { key: got.key, finalPrice: paid, listedPrice, currentBalance: held.before, newBalance: current, refund, extra };
 }

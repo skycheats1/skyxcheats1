@@ -8,7 +8,8 @@
 import { db } from './firebase.js';
 
 export const DEFAULT_SETTINGS = {
-  rate: 50,                                   // 1 credit = 50 NRP   (edit any time)
+  rate: 50,                                   // LicenseManager: 1 credit = 50 NRP   (edit any time)
+  rates: { tmpanel: 140 },                    // other suppliers: NRP per 1 unit of their currency (TMPanel: 1 USD = 140 NRP)
   defaults: { user: 30, reseller: 15, pro: 8 }, // default profit % per tier
   allowSurcharge: true,       // true: if the supplier price went UP, charge the new higher price. false: never charge more than the listed price
   resetPriceNrp: 0,           // NRP charged for one successful key reset (0 = free)
@@ -17,6 +18,8 @@ export const DEFAULT_SETTINGS = {
 };
 
 const r4 = (x) => Math.round(Number(x) * 1e4) / 1e4;
+// NRP per 1 supplier unit for a provider id (licensemanager uses the original `rate` field)
+export const rateFor = (settings, providerId) => (providerId === 'licensemanager' ? settings.rate : Number(settings.rates?.[providerId]) || DEFAULT_SETTINGS.rates[providerId] || settings.rate);
 export const toNum = (v) => { const n = Number(v); return Number.isFinite(n) ? n : NaN; };
 
 export const costNrp = (credit, rate) => r4(toNum(credit) * toNum(rate));
@@ -53,6 +56,7 @@ export async function loadSettings() {
   const v = {
     ...DEFAULT_SETTINGS, ...stored,
     defaults: cleanPcts(stored.defaults || {}) || DEFAULT_SETTINGS.defaults,
+    rates: { ...DEFAULT_SETTINGS.rates, ...(stored.rates || {}) },
   };
   cache = { at: Date.now(), v };
   return v;
@@ -66,6 +70,15 @@ export async function saveSettings(patch = {}) {
     const n = toNum(patch.rate);
     if (!(n > 0 && n <= 1_000_000)) return { error: 'Rate (NRP per 1 credit) must be a positive number' };
     next.rate = r4(n);
+  }
+  if (patch.rates !== undefined && patch.rates && typeof patch.rates === 'object') {
+    next.rates = { ...cur.rates };
+    for (const [k, v] of Object.entries(patch.rates)) {
+      if (!Object.keys(DEFAULT_SETTINGS.rates).includes(k)) continue;
+      const n = toNum(v);
+      if (!(n > 0 && n <= 1_000_000)) return { error: `Rate for ${k} must be a positive number` };
+      next.rates[k] = r4(n);
+    }
   }
   if (patch.defaults !== undefined) {
     const p = cleanPcts(patch.defaults, cur.defaults);
