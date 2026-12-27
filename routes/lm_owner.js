@@ -4,8 +4,9 @@ import express from 'express';
 import { asyncHandler } from '../src/asyncHandler.js';
 import { requireAdmin, adminCors } from '../src/firebase.js';
 import { rateLimit, redact } from '../src/security.js';
-import { lmBalance, lmKeyHistory, lmResetApis, lmResetKey, lmRateInfo, lmConfigured, LmError } from '../src/lmClient.js';
-import { loadSettings, saveSettings } from '../src/lmPricing.js';
+import { lmKeyHistory, lmResetApis, lmResetKey, LmError } from '../src/lmClient.js';
+import { PROVIDERS } from '../src/providers.js';
+import { loadSettings, saveSettings, rateFor } from '../src/lmPricing.js';
 import { fetchGrouped, importGroups, repriceAll, setMargins, loadStats, listPending, recordReset } from '../src/lmCatalog.js';
 import { resolvePending } from '../src/lmPurchase.js';
 import { invalidateUserDoc } from '../src/userCache.js';
@@ -27,16 +28,16 @@ const wrap = (fn) => asyncHandler(async (req, res) => {
   }
 });
 
-// Credit use + supplier balance + today / 14 days / all-time.
+// Credit use + every supplier's balance + today / 14 days / all-time.
 router.get('/overview', wrap(async (_req, res) => {
   const [settings, stats] = await Promise.all([loadSettings(), loadStats(14)]);
-  let supplier = null; let supplierError = '';
-  if (lmConfigured()) {
-    try { const b = await lmBalance(); supplier = { username: b.username, balance: Number(b.balance), currency: b.currency || 'credit' }; }
-    catch (e) { supplierError = e instanceof LmError ? `${e.code}${e.detail ? `: ${e.detail}` : ''}` : 'unreachable'; }
-  } else supplierError = 'LM_API_TOKEN is not set on the backend';
-  res.json({ success: true, configured: lmConfigured(), supplier, supplierError, rate: lmRateInfo(), settings, stats,
-    balanceNrp: supplier ? Math.round(supplier.balance * settings.rate * 100) / 100 : null });
+  const suppliers = await Promise.all(Object.values(PROVIDERS).map(async (P) => {
+    const base = { id: P.id, label: P.label, unit: P.unit, configured: P.configured(), rate: rateFor(settings, P.id), api: P.rateInfo(), balance: null, balanceNrp: null, error: '' };
+    if (!base.configured) return { ...base, error: 'API key is not set on the backend' };
+    try { const b = await P.balance(); return { ...base, balance: b.balance, username: b.username, balanceNrp: Number.isFinite(b.balance) ? Math.round(b.balance * base.rate * 100) / 100 : null }; }
+    catch (e) { return { ...base, error: e instanceof LmError ? `${e.code}${e.detail ? `: ${redact(e.detail).slice(0, 100)}` : ''}` : 'unreachable' }; }
+  }));
+  res.json({ success: true, suppliers, settings, stats });
 }));
 
 router.get('/settings', wrap(async (_req, res) => res.json({ success: true, settings: await loadSettings() })));
@@ -48,11 +49,15 @@ router.post('/settings', wrap(async (req, res) => {
 
 // ONE CLICK: fetch every product from the supplier, grouped by product.
 router.get('/products', wrap(async (req, res) => {
-  res.json({ success: true, ...(await fetchGrouped({ force: req.query.force === '1' })) });
+  const provider = String(req.query.provider || 'licensemanager');
+  if (!PROVIDERS[provider]) return res.status(400).json({ success: false, error: 'Unknown supplier' });
+  res.json({ success: true, ...(await fetchGrouped({ provider, force: req.query.force === '1' })) });
 }));
 
 router.post('/import', wrap(async (req, res) => {
-  const out = await importGroups(req.body?.groups);
+  const provider = String(req.body?.provider || 'licensemanager');
+  if (!PROVIDERS[provider]) return res.status(400).json({ success: false, error: 'Unknown supplier' });
+  const out = await importGroups(provider, req.body?.groups);
   if (out.error) return res.status(400).json({ success: false, error: out.error });
   res.json({ success: true, ...out });
 }));
