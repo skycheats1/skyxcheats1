@@ -11,6 +11,7 @@ export const DEFAULT_SETTINGS = {
   rate: 50,                                   // LicenseManager: 1 credit = 50 NRP   (edit any time)
   rates: { tmpanel: 140 },                    // other suppliers: NRP per 1 unit of their currency (TMPanel: 1 USD = 140 NRP)
   defaults: { user: 30, reseller: 15, pro: 8 }, // default profit % per tier
+  autoPrice: true,            // GLOBAL switch: false = no product price is ever changed automatically (customers pay the listed price)
   allowSurcharge: true,       // true: if the supplier price went UP, charge the new higher price. false: never charge more than the listed price
   resetPriceNrp: 0,           // NRP charged for one successful key reset (0 = free)
   resetPerUserDaily: 3,       // max resets per user per day
@@ -85,6 +86,7 @@ export async function saveSettings(patch = {}) {
     if (!p) return { error: 'Profit % must be between 0 and 1000' };
     next.defaults = p;
   }
+  if (patch.autoPrice !== undefined) next.autoPrice = !!patch.autoPrice;
   if (patch.allowSurcharge !== undefined) next.allowSurcharge = !!patch.allowSurcharge;
   if (patch.resetRequireOwnership !== undefined) next.resetRequireOwnership = !!patch.resetRequireOwnership;
   if (patch.resetPriceNrp !== undefined) {

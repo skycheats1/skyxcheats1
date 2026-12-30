@@ -42,11 +42,11 @@ export async function fetchGrouped({ provider = 'licensemanager', force = false 
       const pcts = mine?.pricing || settings.defaults;
       const t = tierPrices(it.credit, rate, pcts);
       return { ...it, costNrp: costNrp(it.credit, rate), prices: { user: t.price, reseller: t.priceReseller, pro: t.priceProReseller },
-        imported: !!mine, sku, listed: mine ? { user: mine.price, reseller: mine.priceReseller, pro: mine.priceProReseller } : null };
+        imported: !!mine, auto: mine ? mine.autoPrice !== false : null, sku, listed: mine ? { user: mine.price, reseller: mine.priceReseller, pro: mine.priceProReseller } : null };
     });
     return {
       type: g.type, key: g.key, label: g.type.replace(/[_-]+/g, ' ').toUpperCase(), items: rows,
-      importedCount: rows.filter((i) => i.imported).length,
+      importedCount: rows.filter((i) => i.imported).length, autoOffCount: rows.filter((i) => i.imported && i.auto === false).length,
       listText: rows.map((i) => `${g.type} = id${i.id}`).join(', '),   // test1 = id43, test1 = id4778 ...
     };
   }).sort((a, b) => a.type.localeCompare(b.type));
@@ -109,7 +109,7 @@ export async function repriceAll({ onlySkus = null, provider = null } = {}) {
     try { liveBy[pid] = new Map((await getProvider(pid).items({ maxAgeMs: 0 })).map((p) => [String(p.id), p])); }
     catch (e) { errors.push(`${pid}: ${e?.code || e?.message || 'failed'}`); } // supplier down -> leave its prices alone, never flag as missing
   }
-  const changes = []; let checked = 0; let missing = 0;
+  const changes = []; let checked = 0; let missing = 0; let skippedOff = 0;
   let batch = db().batch(); let ops = 0;
   const flush = async () => { if (ops) { await batch.commit(); batch = db().batch(); ops = 0; } };
   for (const [sku, d] of have) {
@@ -119,6 +119,8 @@ export async function repriceAll({ onlySkus = null, provider = null } = {}) {
     const it = live.get(String(d.lm?.productId));
     const ref = db().collection('customProducts').doc(sku);
     if (!it) { if (!d.lm?.missing) { batch.update(ref, { 'lm.missing': true }); ops++; } missing++; continue; }
+    // AUTO PRICE OFF (global switch, or this product's own switch): never touch the price
+    if (settings.autoPrice === false || d.autoPrice === false) { skippedOff++; continue; }
     const t = tierPrices(it.credit, rateFor(settings, d.source), d.pricing || settings.defaults);
     const same = t.price === d.price && t.priceReseller === d.priceReseller && t.priceProReseller === d.priceProReseller
       && Number(d.lm?.costCredit) === it.credit && !d.lm?.missing;
@@ -131,7 +133,7 @@ export async function repriceAll({ onlySkus = null, provider = null } = {}) {
   }
   await flush();
   if (changes.length || missing) { invalidateCustomProductCache(); invalidateMaintenanceCache(); }
-  return { checked, changed: changes.length, missing, errors, changes: changes.slice(0, 200) };
+  return { checked, changed: changes.length, missing, skippedOff, globalOff: settings.autoPrice === false, errors, changes: changes.slice(0, 200) };
 }
 
 // Change profit % (any tier) for some products, then re-price them.
@@ -148,6 +150,19 @@ export async function setMargins({ skus, pcts }) {
   invalidateCustomProductCache();
   const r = await repriceAll({ onlySkus: skus.map(String) });
   return { updated: n, ...r };
+}
+
+// Turn auto price ON / OFF for some imported products. Turning it ON re-prices them right away.
+export async function setAutoPrice({ skus, enabled }) {
+  if (!Array.isArray(skus) || !skus.length) return { error: 'No products selected' };
+  const refs = skus.slice(0, 450).map((s) => db().collection('customProducts').doc(String(s)));
+  const snaps = await db().getAll(...refs);
+  const batch = db().batch(); let n = 0;
+  snaps.forEach((s) => { if (s.exists && SUPPLIER_SOURCES.includes(s.data().source)) { batch.update(s.ref, { autoPrice: !!enabled }); n++; } });
+  if (n) await batch.commit();
+  invalidateCustomProductCache();
+  const r = enabled ? await repriceAll({ onlySkus: skus.map(String) }) : { changed: 0 };
+  return { updated: n, enabled: !!enabled, changed: r.changed || 0 };
 }
 
 // ---- usage stats. Top level = NRP money (comparable across suppliers); providers.<id> = native currency spent ----

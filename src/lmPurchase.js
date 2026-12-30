@@ -75,7 +75,10 @@ export async function sellLmKey({ userRef, uid, sku, product, role, androidId, r
   if (!live || !live.inStock) throw new LmSaleError('This product is out of stock or under maintenance. Please try again later.');
 
   const pcts = product.pricing || settings.defaults;
+  // AUTO PRICE OFF (global or this product): the customer pays exactly the listed price, nothing is refunded / surcharged / re-priced.
+  const auto = settings.autoPrice !== false && product.autoPrice !== false;
   const quote = (credit) => {
+    if (!auto) return listedPrice;
     const t = tierPrices(credit, rate, pcts)[field];
     return settings.allowSurcharge ? t : Math.min(t, listedPrice);
   };
@@ -117,8 +120,8 @@ export async function sellLmKey({ userRef, uid, sku, product, role, androidId, r
   } catch (e) { console.error('[lm] true-up failed:', e?.message || e); }
   const paid = holdPrice - refund + extra;
 
-  // STEP 4 - keep the store price list in step with the supplier (best effort).
-  try {
+  // STEP 4 - keep the store price list in step with the supplier (best effort, only when auto price is ON).
+  if (auto) try {
     const t = tierPrices(realCredit, rate, pcts);
     const cur = Number(product.lm?.costCredit);
     if (cur !== realCredit || t.price !== product.price || t.priceReseller !== product.priceReseller || t.priceProReseller !== product.priceProReseller) {
