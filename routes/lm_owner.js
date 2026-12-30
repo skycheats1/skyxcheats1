@@ -7,7 +7,7 @@ import { rateLimit, redact } from '../src/security.js';
 import { lmKeyHistory, lmResetApis, lmResetKey, LmError } from '../src/lmClient.js';
 import { PROVIDERS } from '../src/providers.js';
 import { loadSettings, saveSettings, rateFor } from '../src/lmPricing.js';
-import { fetchGrouped, importGroups, repriceAll, setMargins, loadStats, listPending, recordReset } from '../src/lmCatalog.js';
+import { fetchGrouped, importGroups, repriceAll, setMargins, setAutoPrice, loadStats, listPending, recordReset } from '../src/lmCatalog.js';
 import { resolvePending } from '../src/lmPurchase.js';
 import { invalidateUserDoc } from '../src/userCache.js';
 
@@ -66,6 +66,13 @@ router.post('/import', wrap(async (req, res) => {
 router.post('/reprice', wrap(async (_req, res) => res.json({ success: true, ...(await repriceAll()) })));
 router.post('/margins', wrap(async (req, res) => {
   const out = await setMargins({ skus: req.body?.skus, pcts: req.body?.pcts });
+  if (out.error) return res.status(400).json({ success: false, error: out.error });
+  res.json({ success: true, ...out });
+}));
+
+// Per-product auto price switch (ON re-prices immediately, OFF freezes the listed price).
+router.post('/auto-price', wrap(async (req, res) => {
+  const out = await setAutoPrice({ skus: req.body?.skus, enabled: !!req.body?.enabled });
   if (out.error) return res.status(400).json({ success: false, error: out.error });
   res.json({ success: true, ...out });
 }));
